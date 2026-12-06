@@ -22,6 +22,12 @@ timeout_seconds = 300
 [tasks.test.env]
 PYTHONPATH = "src"
 
+[tasks.product-release-tests]
+description = "Verify immutable versioned product package provenance, archive contents, checksums and publisher workflow contracts"
+command = ["python", "-m", "unittest", "discover", "-s", "tests", "-p", "test_product_release*.py", "-v"]
+depends_on = ["validate"]
+timeout_seconds = 180
+
 [tasks.check]
 description = "Run the full configured local verification sequence"
 command = ["python", "-c", "print('Pipeline checks completed successfully')"]
