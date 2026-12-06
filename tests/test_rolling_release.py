@@ -127,7 +127,7 @@ class RollingReleasePreparationTests(unittest.TestCase):
             digest = hashlib.sha256(payload).hexdigest()
             (directory / new_archive_name).write_bytes(payload)
             (directory / (new_archive_name + ".sha256")).write_text(
-                f"{digest}  {new_archive_name}\\n", encoding="ascii"
+                f"{digest}  {new_archive_name}\n", encoding="ascii"
             )
             manifest["version"] = version
             manifest["archive"] = {
