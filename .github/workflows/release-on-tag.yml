@@ -25,9 +25,10 @@ jobs:
       build-command: |
         set -euo pipefail
         mkdir -p dist
+        safe_ref="${GITHUB_REF_NAME//\//-}"
         git archive --format=tar.gz \
-          --prefix="pipeline-${GITHUB_REF_NAME}/" \
-          --output="dist/pipeline-${GITHUB_REF_NAME}.tar.gz" \
+          --prefix="pipeline-${safe_ref}/" \
+          --output="dist/pipeline-${safe_ref}.tar.gz" \
           "$GITHUB_SHA"
       artifact-path: dist/*
       working-directory: .
