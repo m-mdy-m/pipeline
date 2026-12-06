@@ -128,7 +128,6 @@ jobs:
           SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.run_attempt }}
           PRODUCT_PREFIX: ${{ inputs.product-prefix }}
           PRODUCT_VERSION: ${{ inputs.product-version }}
-          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
           EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
           PYTHONPATH: .pipeline/src
         shell: bash
@@ -153,6 +152,7 @@ jobs:
           REPOSITORY: ${{ inputs.repository }}
           SOURCE_SHA: ${{ inputs.source-sha }}
           PRODUCT_VERSION: ${{ inputs.product-version }}
+          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
           TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
         shell: bash
         run: |
