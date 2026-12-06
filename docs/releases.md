@@ -255,6 +255,80 @@ The caller must grant `actions: read` for retrieving the successful run's artifa
 
 The rolling channel always uses Git tag `latest` and `prerelease: true`. It is not GitHub's stable `/releases/latest` selector, not a SemVer component version, and must never be used as a Registry pin. Versioned product and component releases remain immutable tags such as `v1.1.1` or `v1.1.1-rc.1`.
 
+## Publish an immutable versioned product prerelease
+
+Use `.github/workflows/versioned-product-release.yml` when a project has already completed a separate Product Acceptance workflow and needs to promote that exact run's installed application bundles to an immutable SemVer tag. This channel is intentionally separate from the mutable `latest` rolling publisher and from source-only releases.
+
+The reusable workflow requires all of the following before it touches a Git tag or Release:
+
+1. The source run belongs to the calling repository, is a completed successful `workflow_dispatch` run of the exact workflow path, ran against `main`, and has the supplied commit SHA.
+2. That accepted SHA is still reachable from the current `main` branch.
+3. The run has exactly one artifact for every expected target/profile pair. Each artifact contains one application archive, its SHA-256 sidecar, and its machine-readable distribution manifest.
+4. The archive and sidecar agree with the package manifest; the archive's embedded `BUILD-INFO.json` and Registry Resolved Manifest are read and checked against the exact product version, source SHA, target, profile, workflow run/attempt, component summary and Registry digest.
+5. The complete package set is re-verified independently before publication. Missing, duplicate, unexpected, stale, malformed or conflicting assets fail closed.
+
+The resulting GitHub Release uses the product version as an immutable tag (for example `v0.3.0-beta.1`). The tag must resolve to the accepted source commit. The publisher never force-moves an existing tag, never replaces a conflicting Release asset, and only marks a draft Release published after the complete remote inventory matches the verified local bytes. A retry is permitted only when the existing tag, Release marker and all published asset bytes match exactly.
+
+A caller can wrap the release in a manual workflow that takes the already-completed Product Acceptance run ID and source SHA as inputs:
+
+~~~yaml
+name: Publish product prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-run-id:
+        description: Successful Product Acceptance workflow_dispatch run ID
+        required: true
+        type: string
+      source-sha:
+        description: Exact 40-character main commit tested by that run
+        required: true
+        type: string
+      product-version:
+        description: Full SemVer from the accepted package manifests
+        required: true
+        type: string
+        default: 0.3.0-beta.1
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+
+jobs:
+  publish:
+    uses: m-mdy-m/pipeline/.github/workflows/versioned-product-release.yml@<immutable-pipeline-commit>
+    with:
+      pipeline-ref: <immutable-pipeline-commit>
+      repository: ${{ github.repository }}
+      source-run-id: ${{ inputs.source-run-id }}
+      source-workflow-path: .github/workflows/product-acceptance.yml
+      source-sha: ${{ inputs.source-sha }}
+      product-version: ${{ inputs.product-version }}
+      product-prefix: cdin
+      expected-target-profiles: >-
+        [{"target":"linux-x86_64","profile":"tui"},
+         {"target":"linux-x86_64","profile":"gui-sdl"},
+         {"target":"linux-arm64","profile":"tui"},
+         {"target":"linux-arm64","profile":"gui-sdl"},
+         {"target":"macos-x86_64","profile":"tui"},
+         {"target":"macos-x86_64","profile":"gui-sdl"},
+         {"target":"macos-arm64","profile":"tui"},
+         {"target":"macos-arm64","profile":"gui-sdl"},
+         {"target":"windows-x86_64","profile":"tui"},
+         {"target":"windows-x86_64","profile":"gui-sdl"}]
+      attest-release: true
+    secrets:
+      release-token: ${{ secrets.CDIN_RELEASE_TOKEN }}
+~~~
+
+Replace the placeholder Pipeline ref with the exact commit that contains the reusable publisher, and use that same SHA for `pipeline-ref`. The source run must be the exact successful Product Acceptance `workflow_dispatch` run on `main`; a PR run, branch push, regular CI run, rolling `latest` artifact or source ZIP is not acceptable. The run ID, attempt and SHA are verified again by the publisher rather than trusted from caller input alone.
+
+The caller must grant `actions: read`, `contents: write`, `id-token: write`, `attestations: write` and `artifact-metadata: write`. The default caller `GITHUB_TOKEN` is used unless `release-token` is supplied. Optional GitHub artifact attestation is created for the deterministic top-level product release manifest; it does not replace the per-package archive, checksum, embedded metadata or provenance verification.
+
 ## Try a build release without publishing
 
 Set `dry-run: true` when calling the workflow. It still validates the tag or development version, runs tests and builds, collects assets, and creates checksums. It skips the GitHub Release publishing job.

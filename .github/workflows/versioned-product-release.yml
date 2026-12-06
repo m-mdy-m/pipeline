@@ -54,9 +54,19 @@ on:
         description: "JSON array of required {target, profile} pairs"
         required: true
         type: string
+      artifact-pattern:
+        description: "Pattern for target/profile installed-product workflow artifacts"
+        required: false
+        type: string
+        default: "cdin-installed-product-*"
+      attest-release:
+        description: "Create a GitHub artifact attestation for the product release manifest"
+        required: false
+        type: boolean
+        default: false
     secrets:
       release-token:
-        description: "Optional token with actions:read and contents:write on the product repository"
+        description: "Optional token used to publish the immutable GitHub Release"
         required: false
 
 permissions:
@@ -75,9 +85,12 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
-      - name: Check out the exact Pipeline publisher
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the exact shared Pipeline helper
+        uses: actions/checkout@v7
         with:
           repository: m-mdy-m/pipeline
           ref: ${{ inputs.pipeline-ref }}
@@ -90,55 +103,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify source run, accepted SHA and immutable tag
+      - name: Verify the exact successful Product Acceptance run
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ inputs.repository }}
+          CALLER_REPOSITORY: ${{ github.repository }}
           SOURCE_RUN_ID: ${{ inputs.source-run-id }}
-          SOURCE_RUN_ATTEMPT: ${{ inputs.source-run-attempt }}
           SOURCE_WORKFLOW_PATH: ${{ inputs.source-workflow-path }}
-          SOURCE_BRANCH: ${{ inputs.source-branch }}
           SOURCE_SHA: ${{ inputs.source-sha }}
-          RELEASE_TAG: ${{ inputs.release-tag }}
-          PRODUCT_VERSION: ${{ inputs.product-version }}
-          PYTHONPATH: .pipeline/src
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$SOURCE_BRANCH" == "main" ]]
+          [[ "$REPOSITORY" == "$CALLER_REPOSITORY" ]]
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$SOURCE_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          python - <<'PY'
-          import os
-          from pipeline.release.rolling import _versioned_release_identity
-          _versioned_release_identity(os.environ["RELEASE_TAG"], os.environ["PRODUCT_VERSION"])
-          PY
+          [[ "$SOURCE_WORKFLOW_PATH" == .github/workflows/*.yml || "$SOURCE_WORKFLOW_PATH" == .github/workflows/*.yaml ]]
           gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/source-run.json"
-          jq -e \
-            --arg repo "$REPOSITORY" --arg sha "$SOURCE_SHA" \
-            --arg attempt "$SOURCE_RUN_ATTEMPT" --arg workflow "$SOURCE_WORKFLOW_PATH" \
-            '(.event == "workflow_dispatch") and (.conclusion == "success") and
-             (.path == $workflow) and (.head_branch == "main") and (.head_sha == $sha) and
-             (.repository.full_name == $repo) and (.head_repository.full_name == $repo) and
-             ((.run_attempt | tostring) == $attempt)' \
-            "$RUNNER_TEMP/source-run.json" >/dev/null
+          jq -e --arg repository "$REPOSITORY" --arg sha "$SOURCE_SHA" --arg workflow "$SOURCE_WORKFLOW_PATH" '(.event == "workflow_dispatch") and (.status == "completed") and (.conclusion == "success") and (.path == $workflow) and (.head_branch == "main") and (.head_sha == $sha) and (.repository.full_name == $repository) and (.run_attempt | type == "number" and . > 0)' "$RUNNER_TEMP/source-run.json" >/dev/null
+          attempt="$(jq -r '.run_attempt' "$RUNNER_TEMP/source-run.json")"
+          printf 'run_attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
           gh api "repos/$REPOSITORY/compare/$SOURCE_SHA...main" > "$RUNNER_TEMP/main-ancestry.json"
           jq -e '(.status == "ahead") or (.status == "identical")' "$RUNNER_TEMP/main-ancestry.json" >/dev/null
-          gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" > "$RUNNER_TEMP/tag-ref.json"
-          object_type="$(jq -r '.object.type' "$RUNNER_TEMP/tag-ref.json")"
-          object_sha="$(jq -r '.object.sha' "$RUNNER_TEMP/tag-ref.json")"
-          depth=0
-          while [[ "$object_type" == "tag" ]]; do
-            (( depth += 1 ))
-            (( depth <= 8 )) || exit 1
-            tag_json="$(gh api "repos/$REPOSITORY/git/tags/$object_sha")"
-            object_type="$(jq -r '.object.type' <<< "$tag_json")"
-            object_sha="$(jq -r '.object.sha' <<< "$tag_json")"
-          done
-          [[ "$object_type" == "commit" && "$object_sha" == "$SOURCE_SHA" ]]
+          echo "Verified Product Acceptance workflow_dispatch run $SOURCE_RUN_ID, attempt $attempt, SHA $SOURCE_SHA."
 
-      - name: Download exact Product Acceptance artifacts
+      - name: Download artifacts from the exact successful source run
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ inputs.artifact-pattern }}
