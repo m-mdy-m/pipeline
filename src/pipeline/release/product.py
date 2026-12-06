@@ -347,7 +347,6 @@ def _verify_package(
         raise ProductReleaseError(f"unsupported product archive type: {archive.name}")
     if registry_digest != package["registry_manifest_sha256"]:
         raise ProductReleaseError(f"embedded Registry Manifest digest mismatch for {target_id}/{profile}")
-    build_target = build_info.get("target")
     if (
         build_info.get("product") != "com.cdin.editor"
         or build_info.get("product_version") != product_version
@@ -363,15 +362,8 @@ def _verify_package(
     resolution = registry_manifest.get("resolution")
     if not isinstance(resolution, dict) or resolution.get("target") != target:
         raise ProductReleaseError(f"embedded Registry Manifest target mismatch for {target_id}/{profile}")
-    if (
-        registry_manifest.get("registry_version") != package.get("registry_version")
-        or registry_manifest.get("components") != package.get("components")
-    ):
-        # The packaged component summary is intentionally a projection of the
-        # Resolved Manifest. The digest is authoritative; don't compare schemas
-        # that have intentionally different projections.
-        if registry_manifest.get("registry_version") != package.get("registry_version"):
-            raise ProductReleaseError(f"Registry version mismatch for {target_id}/{profile}")
+    if registry_manifest.get("registry_version") != package.get("registry_version"):
+        raise ProductReleaseError(f"Registry version mismatch for {target_id}/{profile}")
 
     return {
         "target": target_id,
@@ -422,10 +414,15 @@ def prepare_product_release(
         raise ProductReleaseError("source SHA must be a full lowercase 40-character commit SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ProductReleaseError("repository must use owner/name form")
-    if not source_workflow_path.startswith(".github/workflows/") or not source_workflow_path.endswith(
-        (".yml", ".yaml")
+    workflow_path = PurePosixPath(source_workflow_path)
+    if (
+        not source_workflow_path.startswith(".github/workflows/")
+        or not source_workflow_path.endswith((".yml", ".yaml"))
+        or workflow_path.is_absolute()
+        or any(part in {"", ".", ".."} for part in workflow_path.parts)
+        or workflow_path.as_posix() != source_workflow_path
     ):
-        raise ProductReleaseError("source workflow path must identify a repository workflow file")
+        raise ProductReleaseError("source workflow path must identify a safe repository workflow file")
     if (
         not source_run_id.isdigit()
         or int(source_run_id) <= 0
@@ -465,11 +462,13 @@ def prepare_product_release(
             raise ProductReleaseError(f"duplicate target/profile artifact: {target_id}/{profile}")
         if directory.name != f"{product}-installed-product-{target_id}-{profile}":
             raise ProductReleaseError(f"artifact directory name does not match package identity: {directory.name}")
-        if archive.name != f"{product}-{product_version}-{target_id}-{profile}" + (
-            ".zip" if package.get("target", {}).get("os") == "windows" else ".tar.gz"
-        ):
+        raw_os = package.get("target", {}).get("os")
+        architecture = package.get("target", {}).get("architecture")
+        archive_stem = f"{product}-{product_version}-{raw_os}-{architecture}-{profile}"
+        expected_suffix = ".zip" if raw_os == "windows" else ".tar.gz"
+        if archive.name != archive_stem + expected_suffix:
             raise ProductReleaseError(f"archive filename does not match product/target/profile: {archive.name}")
-        if package_manifest_path.name != f"{product}-{product_version}-{target_id}-{profile}.manifest.json":
+        if package_manifest_path.name != archive_stem + ".manifest.json":
             raise ProductReleaseError(f"package manifest filename does not match product/target/profile: {package_manifest_path.name}")
         seen.add(pair)
         package_info = _verify_package(
