@@ -238,8 +238,13 @@ class ProductReleaseTests(unittest.TestCase):
             self.prepare()
 
     def test_rejects_wrong_product_version(self) -> None:
+        directory = next(self.artifacts.glob("*linux-x86_64-tui"))
+        package_path = next(directory.glob("*.manifest.json"))
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+        package["version"] = "0.3.0-beta.2"
+        package_path.write_text(json.dumps(package), encoding="utf-8")
         with self.assertRaisesRegex(ProductReleaseError, "version/source provenance mismatch"):
-            self.prepare(product_version="0.3.0-beta.2")
+            self.prepare()
 
     def test_rejects_invalid_semver_leading_zero(self) -> None:
         with self.assertRaisesRegex(ProductReleaseError, "leading zeroes"):
