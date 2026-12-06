@@ -1,0 +1,18 @@
+name: Versioned product release
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        required: true
+        type: string
+      source-run-id:
+        required: true
+        type: string
+      source-sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
