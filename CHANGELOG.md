@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add a reusable versioned product prerelease publisher for exact successful Product Acceptance workflow-dispatch runs on `main`. It verifies immutable source/tag SHA identity, all target/profile package manifests and remote asset digests before publishing a tag-backed prerelease; the existing rolling `latest` and source-only channels remain separate.
+
+### Fixed
+
+- Extend the rolling product inventory verifier with a separate immutable versioned channel, full prerelease SemVer validation and exact tag/product-version binding.
+
 ### Fixed
 
 - Allow branch source-release dry-runs to use the newest populated version section when `Unreleased` is empty.
