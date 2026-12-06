@@ -128,6 +128,7 @@ jobs:
           SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.run_attempt }}
           PRODUCT_PREFIX: ${{ inputs.product-prefix }}
           PRODUCT_VERSION: ${{ inputs.product-version }}
+          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
           EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
           PYTHONPATH: .pipeline/src
         shell: bash
@@ -271,6 +272,7 @@ jobs:
       - name: Publish the verified draft Release
         if: steps.release.outputs.already_published != 'true'
         env:
+          GH_TOKEN: ${{ secrets.release-token || github.token }}
           REPOSITORY: ${{ inputs.repository }}
           RELEASE_ID: ${{ steps.release.outputs.release_id }}
           TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
@@ -285,6 +287,7 @@ jobs:
       - name: Verify an already-published release is an exact immutable retry
         if: steps.release.outputs.already_published == 'true'
         env:
+          GH_TOKEN: ${{ secrets.release-token || github.token }}
           REPOSITORY: ${{ inputs.repository }}
           RELEASE_ID: ${{ steps.release.outputs.release_id }}
           TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
