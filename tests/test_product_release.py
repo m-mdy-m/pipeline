@@ -211,6 +211,20 @@ class ProductReleaseTests(unittest.TestCase):
         )
         self.assertEqual(result["package_count"], 3)
 
+    def test_rejects_windows_arm64_target_matrix_entry(self) -> None:
+        invalid_matrix = json.dumps([{"target": "windows-arm64", "profile": "tui"}])
+        with self.assertRaisesRegex(ProductReleaseError, "invalid expected native target"):
+            self.prepare(expected_target_profiles=invalid_matrix)
+
+    def test_rejects_linux_target_with_unapproved_abi(self) -> None:
+        directory = next(self.artifacts.glob("*linux-x86_64-tui"))
+        package_path = next(directory.glob("*.manifest.json"))
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+        package["target"]["abi"] = "gnu-glibc-2.invalid"
+        package_path.write_text(json.dumps(package), encoding="utf-8")
+        with self.assertRaisesRegex(ProductReleaseError, "unsupported Linux target ABI"):
+            self.prepare()
+
     def test_rejects_missing_target_profile_artifact(self) -> None:
         directory = next(self.artifacts.glob("*windows-x86_64-tui"))
         for path in directory.iterdir():
