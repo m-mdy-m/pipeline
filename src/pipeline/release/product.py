@@ -124,7 +124,7 @@ def _target_id(target: Any) -> str:
         raise ProductReleaseError(f"unsupported target operating system: {os_name!r}")
     if architecture not in {"x86_64", "arm64"}:
         raise ProductReleaseError(f"unsupported target architecture: {architecture!r}")
-    if normalized_os == "linux" and not re.fullmatch(r"gnu-glibc-[0-9]+\\.[0-9]+", abi):
+    if normalized_os == "linux" and not re.fullmatch(r"gnu-glibc-[0-9]+\.[0-9]+", abi):
         raise ProductReleaseError(f"unsupported Linux target ABI: {abi!r}")
     if normalized_os == "macos" and not re.fullmatch(r"macos-[0-9]+", abi):
         raise ProductReleaseError(f"unsupported macOS target ABI: {abi!r}")
