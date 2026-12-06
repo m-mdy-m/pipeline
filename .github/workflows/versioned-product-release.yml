@@ -191,7 +191,7 @@ jobs:
             release_id="$(jq -r '.id' <<< "$release_json")"
             printf 'already_published=false\n' >> "$GITHUB_OUTPUT"
           elif [[ "$release_status" == "200" ]]; then
-            jq -e --arg tag "$TAG_NAME" --arg marker "$marker" --argjson prerelease "$PRERELEASE" '(.tag_name == $tag) and (.body | contains($marker)) and (.prerelease == $prerelease)' "$release_file" >/dev/null || { echo "Existing Release belongs to another source/version or prerelease class." >&2; exit 1; }
+            jq -e --arg tag "$TAG_NAME" --arg name "$PRODUCT_VERSION" --arg marker "$marker" --argjson prerelease "$PRERELEASE" '(.tag_name == $tag) and (.name == $name) and (.body | contains($marker)) and (.prerelease == $prerelease)' "$release_file" >/dev/null || { echo "Existing Release belongs to another source/version or prerelease class." >&2; exit 1; }
             release_id="$(jq -r '.id' "$release_file")"
             draft="$(jq -r '.draft' "$release_file")"
             if [[ "$draft" == "false" ]]; then printf 'already_published=true\n' >> "$GITHUB_OUTPUT"; elif [[ "$draft" == "true" ]]; then printf 'already_published=false\n' >> "$GITHUB_OUTPUT"; else exit 1; fi
