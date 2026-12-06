@@ -3,16 +3,318 @@ name: Versioned product release
 on:
   workflow_call:
     inputs:
+      pipeline-ref:
+        description: "Exact Pipeline commit providing the immutable product publisher"
+        required: true
+        type: string
       repository:
+        description: "Caller repository in owner/name form"
         required: true
         type: string
       source-run-id:
+        description: "Successful Product Acceptance workflow_dispatch run"
+        required: true
+        type: string
+      source-workflow-path:
+        description: "Exact workflow path that produced Product Acceptance artifacts"
         required: true
         type: string
       source-sha:
+        description: "Exact 40-character main commit used by the source run"
         required: true
         type: string
+      product-version:
+        description: "Full product SemVer recorded in every installed product manifest"
+        required: true
+        type: string
+      product-prefix:
+        description: "Safe product filename namespace, for example cdin"
+        required: true
+        type: string
+      expected-target-profiles:
+        description: "JSON array of required {target, profile} pairs"
+        required: true
+        type: string
+      artifact-pattern:
+        description: "Pattern for target/profile installed-product workflow artifacts"
+        required: false
+        type: string
+        default: "cdin-installed-product-*"
+      attest-release:
+        description: "Create a GitHub artifact attestation for the product release manifest"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      release-token:
+        description: "Optional token used to publish the immutable GitHub Release"
+        required: false
 
 permissions:
   contents: read
   actions: read
+
+concurrency:
+  group: versioned-product-${ inputs.repository }-${ inputs.product-version }
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and publish immutable product release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out the exact shared Pipeline helper
+        uses: actions/checkout@v7
+        with:
+          repository: m-mdy-m/pipeline
+          ref: ${ inputs.pipeline-ref }
+          path: .pipeline
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: ./.pipeline/.github/actions/python-setup
+        with:
+          python-version: "3.12"
+
+      - name: Verify the exact successful Product Acceptance run
+        id: source
+        env:
+          GH_TOKEN: ${ github.token }
+          REPOSITORY: ${ inputs.repository }
+          CALLER_REPOSITORY: ${ github.repository }}
+          SOURCE_RUN_ID: ${ inputs.source-run-id }
+          SOURCE_WORKFLOW_PATH: ${ inputs.source-workflow-path }
+          SOURCE_SHA: ${ inputs.source-sha }
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REPOSITORY" == "$CALLER_REPOSITORY" ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$SOURCE_WORKFLOW_PATH" == .github/workflows/*.yml || "$SOURCE_WORKFLOW_PATH" == .github/workflows/*.yaml ]]
+          gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/source-run.json"
+          jq -e --arg repository "$REPOSITORY" --arg sha "$SOURCE_SHA" --arg workflow "$SOURCE_WORKFLOW_PATH" '(.event == "workflow_dispatch") and (.status == "completed") and (.conclusion == "success") and (.path == $workflow) and (.head_branch == "main") and (.head_sha == $sha) and (.repository.full_name == $repository) and (.run_attempt | type == "number" and . > 0)' "$RUNNER_TEMP/source-run.json" >/dev/null
+          attempt="$(jq -r '.run_attempt' "$RUNNER_TEMP/source-run.json")"
+          printf 'run_attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
+          gh api "repos/$REPOSITORY/compare/$SOURCE_SHA...main" > "$RUNNER_TEMP/main-ancestry.json"
+          jq -e '(.status == "ahead") or (.status == "identical")' "$RUNNER_TEMP/main-ancestry.json" >/dev/null
+          echo "Verified Product Acceptance workflow_dispatch run $SOURCE_RUN_ID, attempt $attempt, SHA $SOURCE_SHA."
+
+      - name: Download artifacts from the exact successful source run
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${ inputs.artifact-pattern }
+          path: product-inputs
+          merge-multiple: false
+          repository: ${ inputs.repository }
+          run-id: ${ inputs.source-run-id }
+          github-token: ${ github.token }
+
+      - name: Prepare and independently verify the complete product release set
+        id: prepare
+        env:
+          REPOSITORY: ${ inputs.repository }
+          SOURCE_WORKFLOW_PATH: ${ inputs.source-workflow-path }
+          SOURCE_SHA: ${ inputs.source-sha }
+          SOURCE_RUN_ID: ${ inputs.source-run-id }
+          SOURCE_RUN_ATTEMPT: ${ steps.source.outputs.run_attempt }
+          PRODUCT_PREFIX: ${ inputs.product-prefix }
+          PRODUCT_VERSION: ${ inputs.product-version }
+          EXPECTED_TARGET_PROFILES: ${ inputs.expected-target-profiles }
+          PYTHONPATH: .pipeline/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pipeline.release.product prepare --artifact-root product-inputs --output-directory product-assets --repository "$REPOSITORY" --source-workflow-path "$SOURCE_WORKFLOW_PATH" --source-sha "$SOURCE_SHA" --source-run-id "$SOURCE_RUN_ID" --source-run-attempt "$SOURCE_RUN_ATTEMPT" --product-prefix "$PRODUCT_PREFIX" --product-version "$PRODUCT_VERSION" --expected-target-profiles "$EXPECTED_TARGET_PROFILES" > "$RUNNER_TEMP/product-release.json"
+          python -m pipeline.release.product verify --output-directory product-assets --manifest-name "$(jq -r '.manifest_name' "$RUNNER_TEMP/product-release.json")" --source-sha "$SOURCE_SHA" --repository "$REPOSITORY" --product-version "$PRODUCT_VERSION" --expected-target-profiles "$EXPECTED_TARGET_PROFILES" > "$RUNNER_TEMP/product-release-verified.json"
+          printf 'manifest_name=%s\n' "$(jq -r '.manifest_name' "$RUNNER_TEMP/product-release-verified.json")" >> "$GITHUB_OUTPUT"
+          printf 'tag_name=%s\n' "$(jq -r '.tag' "$RUNNER_TEMP/product-release-verified.json")" >> "$GITHUB_OUTPUT"
+          printf 'prerelease=%s\n' "$(jq -r '.prerelease' "$RUNNER_TEMP/product-release-verified.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the deterministic product release manifest
+        if: inputs.attest-release
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: product-assets/${ steps.prepare.outputs.manifest_name }
+
+      - name: Create or verify the immutable tag and draft release
+        id: release
+        env:
+          GH_TOKEN: ${ secrets.release-token || github.token }
+          REPOSITORY: ${ inputs.repository }
+          SOURCE_SHA: ${ inputs.source-sha }
+          PRODUCT_VERSION: ${ inputs.product-version }
+          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPOSITORY"
+          auth="Authorization: Bearer $GH_TOKEN"
+          accept='Accept: application/vnd.github+json'
+          version='X-GitHub-Api-Version: 2022-11-28'
+          ref_file="$RUNNER_TEMP/product-tag-ref.json"
+          ref_status="$(curl --silent --show-error --header "$auth" --header "$accept" --header "$version" --output "$ref_file" --write-out '%{http_code}' "$api/git/ref/tags/$TAG_NAME")"
+          if [[ "$ref_status" == "404" ]]; then
+            tag_object="$(gh api --method POST "repos/$REPOSITORY/git/tags" -f "tag=$TAG_NAME" -f "message=Product release $PRODUCT_VERSION" -f "object=$SOURCE_SHA" -f "type=commit")"
+            tag_object_sha="$(jq -r '.sha' <<< "$tag_object")"
+            [[ "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]]
+            gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/$TAG_NAME" -f "sha=$tag_object_sha" >/dev/null
+          elif [[ "$ref_status" == "200" ]]; then
+            object_type="$(jq -r '.object.type' "$ref_file")"
+            object_sha="$(jq -r '.object.sha' "$ref_file")"
+            if [[ "$object_type" == "tag" ]]; then resolved="$(gh api "repos/$REPOSITORY/git/tags/$object_sha" --jq '.object.sha')"; else resolved="$object_sha"; fi
+            [[ "$resolved" == "$SOURCE_SHA" ]] || { echo "Refusing to move an existing immutable tag." >&2; exit 1; }
+          else
+            echo "Unable to inspect product tag (HTTP $ref_status)." >&2
+            exit 1
+          fi
+          object_type="$(gh api "repos/$REPOSITORY/git/ref/tags/$TAG_NAME" --jq '.object.type')"
+          resolved="$(gh api "repos/$REPOSITORY/git/ref/tags/$TAG_NAME" --jq '.object.sha')"
+          if [[ "$object_type" == "tag" ]]; then resolved="$(gh api "repos/$REPOSITORY/git/tags/$resolved" --jq '.object.sha')"; fi
+          [[ "$resolved" == "$SOURCE_SHA" ]] || { echo "Tag does not resolve to the accepted Product Acceptance commit." >&2; exit 1; }
+
+          marker="<!-- pipeline-product-release:$SOURCE_SHA:$PRODUCT_VERSION -->"
+          release_file="$RUNNER_TEMP/product-release-api.json"
+          release_status="$(curl --silent --show-error --header "$auth" --header "$accept" --header "$version" --output "$release_file" --write-out '%{http_code}' "$api/releases/tags/$TAG_NAME")"
+          if [[ "$release_status" == "404" ]]; then
+            release_body="$(printf 'Verified product release for %s.\n\n%s\n' "$REPOSITORY" "$marker")"
+            release_json="$(gh api --method POST "repos/$REPOSITORY/releases" -f "tag_name=$TAG_NAME" -f "target_commitish=$SOURCE_SHA" -f "name=$PRODUCT_VERSION" -f "body=$release_body" -F draft=true -F "prerelease=$PRERELEASE")"
+            release_id="$(jq -r '.id' <<< "$release_json")"
+            printf 'already_published=false\n' >> "$GITHUB_OUTPUT"
+          elif [[ "$release_status" == "200" ]]; then
+            jq -e --arg tag "$TAG_NAME" --arg marker "$marker" '(.tag_name == $tag) and (.body | contains($marker))' "$release_file" >/dev/null || { echo "Existing Release belongs to another source or version." >&2; exit 1; }
+            release_id="$(jq -r '.id' "$release_file")"
+            draft="$(jq -r '.draft' "$release_file")"
+            if [[ "$draft" == "false" ]]; then printf 'already_published=true\n' >> "$GITHUB_OUTPUT"; elif [[ "$draft" == "true" ]]; then printf 'already_published=false\n' >> "$GITHUB_OUTPUT"; else exit 1; fi
+          else
+            echo "Unable to inspect GitHub Release (HTTP $release_status)." >&2
+            exit 1
+          fi
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload missing immutable assets and verify remote bytes
+        if: steps.release.outputs.already_published != 'true'
+        env:
+          GH_TOKEN: ${ secrets.release-token || github.token }
+          REPOSITORY: ${ inputs.repository }
+          RELEASE_ID: ${ steps.release.outputs.release_id }
+          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPOSITORY"
+          auth="Authorization: Bearer $GH_TOKEN"
+          accept='Accept: application/vnd.github+json'
+          version='X-GitHub-Api-Version: 2022-11-28'
+          release_file="$RUNNER_TEMP/release-upload.json"
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > "$release_file"
+          jq -e --arg tag "$TAG_NAME" '(.tag_name == $tag) and (.draft == true)' "$release_file" >/dev/null
+          upload_url="$(jq -r '.upload_url | split("{")[0]' "$release_file")"
+          expected_upload_url="https://uploads.github.com/repos/$REPOSITORY/releases/$RELEASE_ID/assets"
+          [[ "$upload_url" == "$expected_upload_url" ]]
+          remote="$RUNNER_TEMP/remote-assets.json"
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$remote"
+          python - "$remote" product-assets <<'PY' > "$RUNNER_TEMP/missing-assets.txt"
+          import hashlib, json, sys
+          from pathlib import Path
+          rows = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if not isinstance(rows, list): raise SystemExit("Release asset inventory is not an array")
+          existing = {}
+          for item in rows:
+              name = item.get("name")
+              if not isinstance(name, str) or name in existing: raise SystemExit("Invalid or duplicate Release asset name")
+              existing[name] = item
+          root = Path(sys.argv[2])
+          local = sorted(p for p in root.iterdir() if p.is_file() and not p.is_symlink())
+          if len(local) != len(list(root.iterdir())): raise SystemExit("Product asset directory contains unsafe entries")
+          expected = {p.name for p in local}
+          if set(existing) - expected: raise SystemExit("Draft Release contains unexpected assets")
+          for path in local:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              item = existing.get(path.name)
+              if item is None: print(path.name)
+              elif item.get("size") != path.stat().st_size or item.get("digest") != "sha256:" + digest:
+                  raise SystemExit("Refusing to overwrite an immutable conflicting asset: " + path.name)
+          PY
+          while IFS= read -r name; do
+            [[ -n "$name" ]] || continue
+            encoded="$(python -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe=""))' "$name")"
+            curl --fail --silent --show-error --header "$auth" --header "$accept" --header "$version" --header 'Content-Type: application/octet-stream' --data-binary "@product-assets/$name" "$upload_url?name=$encoded" > "$RUNNER_TEMP/upload-response.json"
+            jq -e --arg name "$name" '.name == $name' "$RUNNER_TEMP/upload-response.json" >/dev/null
+          done < "$RUNNER_TEMP/missing-assets.txt"
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$remote"
+          python - "$remote" product-assets <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          rows = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          root = Path(sys.argv[2])
+          local = sorted(p for p in root.iterdir() if p.is_file() and not p.is_symlink())
+          remote = {item.get("name"): item for item in rows if isinstance(item, dict)}
+          if len(remote) != len(rows) or set(remote) != {p.name for p in local}:
+              raise SystemExit("Release asset inventory differs from the verified product set")
+          for path in local:
+              item = remote[path.name]
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              if item.get("size") != path.stat().st_size or item.get("digest") != "sha256:" + digest:
+                  raise SystemExit("GitHub Release asset digest/size mismatch: " + path.name)
+          PY
+
+      - name: Publish the verified draft Release
+        if: steps.release.outputs.already_published != 'true'
+        env:
+          REPOSITORY: ${ inputs.repository }
+          RELEASE_ID: ${ steps.release.outputs.release_id }
+          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+          PRERELEASE: ${ steps.prepare.outputs.prerelease }
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method PATCH "repos/$REPOSITORY/releases/$RELEASE_ID" -F draft=false -F "prerelease=$PRERELEASE" >/dev/null
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > "$RUNNER_TEMP/published-release.json"
+          jq -e --arg tag "$TAG_NAME" --argjson prerelease "$PRERELEASE" '(.tag_name == $tag) and (.draft == false) and (.prerelease == $prerelease)' "$RUNNER_TEMP/published-release.json" >/dev/null
+
+      - name: Verify an already-published release is an exact immutable retry
+        if: steps.release.outputs.already_published == 'true'
+        env:
+          REPOSITORY: ${ inputs.repository }
+          RELEASE_ID: ${ steps.release.outputs.release_id }
+          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+          PRERELEASE: ${ steps.prepare.outputs.prerelease }
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID" > "$RUNNER_TEMP/published-release.json"
+          jq -e --arg tag "$TAG_NAME" --argjson prerelease "$PRERELEASE" '(.tag_name == $tag) and (.draft == false) and (.prerelease == $prerelease)' "$RUNNER_TEMP/published-release.json" >/dev/null
+          gh api "repos/$REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/remote-assets.json"
+          python - "$RUNNER_TEMP/remote-assets.json" product-assets <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          rows = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          root = Path(sys.argv[2])
+          local = sorted(p for p in root.iterdir() if p.is_file() and not p.is_symlink())
+          remote = {item.get("name"): item for item in rows if isinstance(item, dict)}
+          if len(remote) != len(rows) or set(remote) != {p.name for p in local}:
+              raise SystemExit("Published immutable Release inventory differs from this candidate")
+          for path in local:
+              item = remote[path.name]
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              if item.get("size") != path.stat().st_size or item.get("digest") != "sha256:" + digest:
+                  raise SystemExit("Published immutable Release bytes differ: " + path.name)
+          PY
+
+      - name: Retain the exact versioned product inventory for audit
+        uses: actions/upload-artifact@v7
+        with:
+          name: product-release-inventory-${ steps.prepare.outputs.tag_name }-${ inputs.source-sha }
+          path: product-assets/
+          if-no-files-found: error
+          retention-days: 90
