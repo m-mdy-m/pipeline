@@ -28,6 +28,9 @@ command = ["python", "-m", "unittest", "discover", "-s", "tests", "-p", "test_pr
 depends_on = ["validate"]
 timeout_seconds = 180
 
+[tasks.product-release-tests.env]
+PYTHONPATH = "src"
+
 [tasks.check]
 description = "Run the full configured local verification sequence"
 command = ["python", "-c", "print('Pipeline checks completed successfully')"]
