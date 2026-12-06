@@ -532,7 +532,6 @@ def prepare_product_release(
     manifest_path = output / manifest_name
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     checksum_names = [path.name for path in output.iterdir()]
-    checksum_names.append(manifest_name)
     _write_checksum_inventory(output, checksum_names)
     return verify_product_release_assets(
         output_directory=output,
