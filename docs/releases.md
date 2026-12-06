@@ -412,3 +412,64 @@ The source-only `source-release.yml` workflow does not create an OIDC-backed att
 The default `GITHUB_TOKEN` is enough for ordinary GitHub Releases. However, GitHub requires the authenticating token to have **Workflows: write** when the release/tag points to a commit that adds or changes files under `.github/workflows/` relative to the repository's default branch; the Actions `GITHUB_TOKEN` cannot be granted that permission. For those cases, pass the optional `release-token` secret: use a fine-grained token with `Contents: Read and write` and `Workflows: Read and write`. The source-release workflow uses it for the tag-backed release operation. Projects whose mobile build commands require an application endpoint may pass it through the optional `mobile-server-url` secret; the reusable workflow exposes it to project commands as `IDIOS_MOBILE_SERVER_URL` and never commits the endpoint. Source releases need `submodule-token` only when they must read private GitHub submodules.
 
 Do not put tokens in `pipeline.toml`, command strings, or committed workflow files.
+
+
+## Promote a verified Product Acceptance run to an immutable prerelease
+
+Use `.github/workflows/versioned-product-release.yml` when a product's installable target/profile archives have already been built by a successful Product Acceptance workflow. This is separate from the rolling `latest` product channel and from source-only contributor releases.
+
+The versioned workflow accepts an exact source workflow run, run attempt, source SHA, target tag, product SemVer and expected target/profile inventory. It accepts only a successful `workflow_dispatch` run on the product repository's `main` branch. The tag must already exist, must resolve to the exact same source SHA and must be reachable from `main`. The tag is never created, moved or force-updated by the publisher.
+
+Example caller:
+
+~~~yaml
+name: Publish product prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful Product Acceptance run ID
+        required: true
+        type: string
+      source_run_attempt:
+        description: Exact workflow run attempt
+        required: true
+        type: string
+      source_sha:
+        description: Exact accepted main commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    permissions:
+      contents: write
+      actions: read
+    uses: m-mdy-m/pipeline/.github/workflows/versioned-product-release.yml@<pipeline-commit>
+    with:
+      pipeline-ref: <pipeline-commit>
+      repository: owner/product
+      source-run-id: ${{ inputs.source_run_id }}
+      source-run-attempt: ${{ inputs.source_run_attempt }}
+      source-workflow-path: .github/workflows/product-acceptance.yml
+      source-branch: main
+      source-sha: ${{ inputs.source_sha }}
+      release-tag: v0.3.0-beta.1
+      product-version: 0.3.0-beta.1
+      product-prefix: product
+      artifact-pattern: product-installed-*
+      expected-target-profiles: >-
+        [{"target":"linux-x86_64","profile":"tui"},
+         {"target":"linux-x86_64","profile":"gui-sdl"}]
+~~~ 
+
+Replace `<pipeline-commit>` with the immutable commit SHA of the Pipeline release-publisher implementation, not a moving branch. The optional `release-token` secret can be used when the caller's default Actions token does not have the required product-repository permissions.
+
+Before publishing, the shared verifier checks every expected target/profile pair exactly once, rejects missing/duplicate/unexpected artifacts, verifies each archive and SHA-256 sidecar, revalidates the package manifest and its source/version/target/profile identity, and builds a top-level release manifest. The publisher creates a draft prerelease, uploads only absent assets, accepts existing assets only when size and digest are identical, verifies the complete remote inventory, then publishes the draft. It never deletes or overwrites conflicting release assets. A retry can resume an exact draft, but a conflicting tag, source SHA or asset digest fails closed.
+
+The first consumer is CDIN Beta `v0.3.0-beta.1`: its PR Product Acceptance run is only a pre-merge gate. Final packages are produced by a successful post-merge `workflow_dispatch` run on the exact accepted `main` SHA with `product_version=0.3.0-beta.1`; the immutable tag must resolve to that same SHA. See [CDIN #156](https://github.com/cdin-editor/cdin/issues/156), [CDIN #161](https://github.com/cdin-editor/cdin/issues/161) and [Pipeline #41](https://github.com/m-mdy-m/pipeline/issues/41).

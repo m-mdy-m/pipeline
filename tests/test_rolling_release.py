@@ -109,6 +109,55 @@ class RollingReleasePreparationTests(unittest.TestCase):
             expected_target_profiles=matrix,
         )
 
+    def set_artifact_versions(self, version: str) -> None:
+        for directory in self.artifacts.iterdir():
+            manifest_path = next(directory.glob("*.manifest.json"))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            old_archive_name = manifest["archive"]["name"]
+            old_archive = directory / old_archive_name
+            payload = old_archive.read_bytes()
+            target = manifest["target"]
+            new_archive_name = (
+                f"cdin-{version}-{target['os']}-{target['architecture']}-"
+                f"{manifest['profile']}.tar.gz"
+            )
+            old_sidecar = directory / (old_archive_name + ".sha256")
+            old_archive.unlink()
+            old_sidecar.unlink()
+            digest = hashlib.sha256(payload).hexdigest()
+            (directory / new_archive_name).write_bytes(payload)
+            (directory / (new_archive_name + ".sha256")).write_text(
+                f"{digest}  {new_archive_name}\n", encoding="ascii"
+            )
+            manifest["version"] = version
+            manifest["archive"] = {
+                "name": new_archive_name,
+                "size_bytes": len(payload),
+                "sha256": digest,
+            }
+            manifest_path.unlink()
+            (directory / f"cdin-{version}.manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+
+    def prepare_versioned(self, *, version: str = "0.3.0-beta.1", tag: str | None = None) -> dict:
+        from pipeline.release.rolling import prepare_rolling_assets
+
+        self.set_artifact_versions(version)
+        return prepare_rolling_assets(
+            artifact_root=self.artifacts,
+            output_directory=self.output,
+            repository="cdin-editor/cdin",
+            source_sha=SOURCE_SHA,
+            source_run_id="123456",
+            source_run_attempt="2",
+            product_prefix="cdin",
+            expected_target_profiles=MATRIX,
+            channel="versioned",
+            release_tag=tag or f"v{version}",
+            expected_product_version=version,
+        )
+
     def refresh_rolling_manifest(self, result: dict) -> None:
         manifest_path = self.output / result["manifest_name"]
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -146,6 +195,55 @@ class RollingReleasePreparationTests(unittest.TestCase):
         )
         self.assertEqual(report["source_commit"], SOURCE_SHA)
         self.assertEqual(report["asset_count"], 8)
+
+    def test_prepares_and_verifies_versioned_beta_assets(self) -> None:
+        result = self.prepare_versioned()
+        manifest_path = self.output / result["manifest_name"]
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["channel"], "versioned")
+        self.assertTrue(manifest["prerelease"])
+        self.assertEqual(manifest["release_tag"], "v0.3.0-beta.1")
+        self.assertEqual(manifest["product_version"], "0.3.0-beta.1")
+        self.assertEqual(manifest["source_commit"], SOURCE_SHA)
+        self.assertTrue(result["manifest_name"].startswith("release-cdin-v0.3.0-beta.1-"))
+        self.assertEqual(len(manifest["packages"]), 2)
+        for package in manifest["packages"]:
+            self.assertEqual(package["product_version"], "0.3.0-beta.1")
+            self.assertIn("release-cdin-0.3.0-beta.1-", package["archive"]["name"])
+        verified = verify_rolling_assets(
+            output_directory=self.output,
+            manifest_name=result["manifest_name"],
+            source_sha=SOURCE_SHA,
+            repository="cdin-editor/cdin",
+            expected_target_profiles=MATRIX,
+            expected_channel="versioned",
+            expected_release_tag="v0.3.0-beta.1",
+            expected_product_version="0.3.0-beta.1",
+        )
+        self.assertEqual(verified["source_commit"], SOURCE_SHA)
+        self.assertEqual(verified["asset_count"], 8)
+
+    def test_versioned_promotion_rejects_release_tag_mismatch(self) -> None:
+        with self.assertRaisesRegex(RollingReleaseError, "exactly match"):
+            self.prepare_versioned(tag="v0.3.0-beta.2")
+
+    def test_versioned_promotion_requires_a_prerelease_semver(self) -> None:
+        with self.assertRaisesRegex(RollingReleaseError, "requires a prerelease"):
+            self.prepare_versioned(version="0.3.0", tag="v0.3.0")
+
+    def test_versioned_verifier_rejects_tag_or_product_version_mismatch(self) -> None:
+        result = self.prepare_versioned()
+        with self.assertRaisesRegex(RollingReleaseError, "tag/version identity"):
+            verify_rolling_assets(
+                output_directory=self.output,
+                manifest_name=result["manifest_name"],
+                source_sha=SOURCE_SHA,
+                repository="cdin-editor/cdin",
+                expected_target_profiles=MATRIX,
+                expected_channel="versioned",
+                expected_release_tag="v0.3.0-beta.2",
+                expected_product_version="0.3.0-beta.2",
+            )
 
     def test_rejects_zero_or_nonpositive_workflow_run_identity(self) -> None:
         with self.assertRaisesRegex(RollingReleaseError, "positive decimal integers"):
