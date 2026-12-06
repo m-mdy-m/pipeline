@@ -1,0 +1,221 @@
+name: Versioned Product Pre-release Promotion
+
+on:
+  workflow_call:
+    inputs:
+      pipeline-ref:
+        description: "Exact Pipeline commit that implements this publisher"
+        required: true
+        type: string
+      repository:
+        description: "Product repository in owner/name form"
+        required: true
+        type: string
+      source-run-id:
+        description: "Successful post-merge Product Acceptance workflow run ID"
+        required: true
+        type: string
+      source-run-attempt:
+        description: "Exact workflow run attempt to promote"
+        required: true
+        type: string
+      source-workflow-path:
+        description: "Expected Product Acceptance workflow file path"
+        required: false
+        type: string
+        default: ".github/workflows/product-acceptance.yml"
+      source-branch:
+        description: "Source branch; versioned promotion is restricted to main"
+        required: false
+        type: string
+        default: "main"
+      source-sha:
+        description: "Exact accepted source commit SHA"
+        required: true
+        type: string
+      release-tag:
+        description: "Pre-created immutable tag resolving to source-sha, e.g. v0.3.0-beta.1"
+        required: true
+        type: string
+      product-version:
+        description: "Full product SemVer embedded in installed packages"
+        required: true
+        type: string
+      artifact-pattern:
+        description: "Product Acceptance artifact name pattern"
+        required: false
+        type: string
+        default: "cdin-installed-product-*"
+      product-prefix:
+        description: "Safe product filename namespace"
+        required: true
+        type: string
+      expected-target-profiles:
+        description: "JSON array of required {target, profile} pairs"
+        required: true
+        type: string
+    secrets:
+      release-token:
+        description: "Optional token with actions:read and contents:write on the product repository"
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: versioned-product-release-${{ inputs.repository }}-${{ inputs.release-tag }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Verify and publish ${{ inputs.release-tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check out the exact Pipeline publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: m-mdy-m/pipeline
+          ref: ${{ inputs.pipeline-ref }}
+          path: .pipeline
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: ./.pipeline/.github/actions/python-setup
+        with:
+          python-version: "3.12"
+
+      - name: Verify source run, accepted SHA and immutable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source-run-attempt }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source-workflow-path }}
+          SOURCE_BRANCH: ${{ inputs.source-branch }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          PYTHONPATH: .pipeline/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_BRANCH" == "main" ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$SOURCE_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          python - <<'PY'
+          import os
+          from pipeline.release.rolling import _versioned_release_identity
+          _versioned_release_identity(os.environ["RELEASE_TAG"], os.environ["PRODUCT_VERSION"])
+          PY
+          gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/source-run.json"
+          jq -e \
+            --arg repo "$REPOSITORY" --arg sha "$SOURCE_SHA" \
+            --arg attempt "$SOURCE_RUN_ATTEMPT" --arg workflow "$SOURCE_WORKFLOW_PATH" \
+            '(.event == "workflow_dispatch") and (.conclusion == "success") and
+             (.path == $workflow) and (.head_branch == "main") and (.head_sha == $sha) and
+             (.repository.full_name == $repo) and (.head_repository.full_name == $repo) and
+             ((.run_attempt | tostring) == $attempt)' \
+            "$RUNNER_TEMP/source-run.json" >/dev/null
+          gh api "repos/$REPOSITORY/compare/$SOURCE_SHA...main" > "$RUNNER_TEMP/main-ancestry.json"
+          jq -e '(.status == "ahead") or (.status == "identical")' "$RUNNER_TEMP/main-ancestry.json" >/dev/null
+          gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" > "$RUNNER_TEMP/tag-ref.json"
+          object_type="$(jq -r '.object.type' "$RUNNER_TEMP/tag-ref.json")"
+          object_sha="$(jq -r '.object.sha' "$RUNNER_TEMP/tag-ref.json")"
+          depth=0
+          while [[ "$object_type" == "tag" ]]; do
+            (( depth += 1 ))
+            (( depth <= 8 )) || exit 1
+            tag_json="$(gh api "repos/$REPOSITORY/git/tags/$object_sha")"
+            object_type="$(jq -r '.object.type' <<< "$tag_json")"
+            object_sha="$(jq -r '.object.sha' <<< "$tag_json")"
+          done
+          [[ "$object_type" == "commit" && "$object_sha" == "$SOURCE_SHA" ]]
+
+      - name: Download exact Product Acceptance artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact-pattern }}
+          path: product-inputs
+          merge-multiple: false
+          repository: ${{ inputs.repository }}
+          run-id: ${{ inputs.source-run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare versioned release assets
+        id: prepare
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source-run-attempt }}
+          PRODUCT_PREFIX: ${{ inputs.product-prefix }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
+          PYTHONPATH: .pipeline/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pipeline.release.rolling prepare \
+            --artifact-root product-inputs --output-directory versioned-assets \
+            --repository "$REPOSITORY" --source-sha "$SOURCE_SHA" \
+            --source-run-id "$SOURCE_RUN_ID" --source-run-attempt "$SOURCE_RUN_ATTEMPT" \
+            --product-prefix "$PRODUCT_PREFIX" \
+            --expected-target-profiles "$EXPECTED_TARGET_PROFILES" \
+            --channel versioned --release-tag "$RELEASE_TAG" \
+            --product-version "$PRODUCT_VERSION" | tee "$RUNNER_TEMP/prepare.json"
+          manifest_name="$(jq -r '.manifest_name' "$RUNNER_TEMP/prepare.json")"
+          [[ -n "$manifest_name" && "$manifest_name" != "null" ]]
+          printf 'manifest_name=%s\n' "$manifest_name" >> "$GITHUB_OUTPUT"
+
+      - name: Independently verify complete versioned inventory
+        env:
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
+          MANIFEST_NAME: ${{ steps.prepare.outputs.manifest_name }}
+          PYTHONPATH: .pipeline/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pipeline.release.rolling verify \
+            --output-directory versioned-assets --manifest-name "$MANIFEST_NAME" \
+            --source-sha "$SOURCE_SHA" --repository "$REPOSITORY" \
+            --expected-target-profiles "$EXPECTED_TARGET_PROFILES" \
+            --channel versioned --release-tag "$RELEASE_TAG" \
+            --product-version "$PRODUCT_VERSION"
+
+      - name: Publish immutable product prerelease
+        env:
+          GH_TOKEN: ${{ secrets.release-token || github.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source-run-attempt }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source-workflow-path }}
+          SOURCE_BRANCH: ${{ inputs.source-branch }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          PRODUCT_PREFIX: ${{ inputs.product-prefix }}
+          ASSET_DIRECTORY: versioned-assets
+          MANIFEST_NAME: ${{ steps.prepare.outputs.manifest_name }}
+          EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
+        shell: bash
+        run: bash .pipeline/scripts/publish_versioned_product_release.sh
+
+      - name: Retain promotion inventory for audit
+        uses: actions/upload-artifact@v7
+        with:
+          name: versioned-product-release-inventory-${{ inputs.release-tag }}
+          path: versioned-assets/
+          if-no-files-found: error
+          retention-days: 90
