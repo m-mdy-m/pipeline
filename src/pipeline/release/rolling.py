@@ -15,6 +15,28 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PRODUCT_PROFILES = frozenset({"tui", "gui-sdl"})
 ARCHIVE_SUFFIXES = (".tar.gz", ".zip")
+PRODUCT_SEMVER = re.compile(
+    r"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
+    r"(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?"
+    r"(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+)
+
+
+def _versioned_release_identity(release_tag: str | None, product_version: str | None) -> tuple[str, str]:
+    if not isinstance(release_tag, str) or not re.fullmatch(r"v[0-9A-Za-z.+-]{1,120}", release_tag):
+        raise RollingReleaseError("versioned promotion requires a safe immutable v-prefixed release tag")
+    if not isinstance(product_version, str) or release_tag != f"v{product_version}":
+        raise RollingReleaseError("release tag must exactly match v + product version")
+    match = PRODUCT_SEMVER.fullmatch(product_version)
+    if match is None:
+        raise RollingReleaseError(f"product version is not valid SemVer: {product_version!r}")
+    prerelease = match.group(4)
+    if not prerelease:
+        raise RollingReleaseError("versioned product promotion requires a prerelease SemVer identifier")
+    for identifier in prerelease.split("."):
+        if identifier.isdigit() and len(identifier) > 1 and identifier.startswith("0"):
+            raise RollingReleaseError("numeric prerelease identifiers must not contain leading zeroes")
+    return release_tag, product_version
 
 
 class RollingReleaseError(RuntimeError):
@@ -118,8 +140,11 @@ def prepare_rolling_assets(
     source_run_attempt: str,
     product_prefix: str,
     expected_target_profiles: str,
+    channel: str = "latest",
+    release_tag: str | None = None,
+    expected_product_version: str | None = None,
 ) -> dict[str, Any]:
-    """Verify every downloaded target artifact and create commit-qualified assets."""
+    """Verify target artifacts and prepare either rolling or immutable versioned assets."""
     if not FULL_SHA.fullmatch(source_sha):
         raise RollingReleaseError("source SHA must be a full lowercase 40-character commit SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -132,6 +157,14 @@ def prepare_rolling_assets(
     ):
         raise RollingReleaseError("workflow run ID and attempt must be positive decimal integers")
     product = _safe_component(product_prefix, "product prefix")
+    if channel not in {"latest", "versioned"}:
+        raise RollingReleaseError("channel must be either latest or versioned")
+    if channel == "versioned":
+        release_tag, expected_product_version = _versioned_release_identity(
+            release_tag, expected_product_version
+        )
+    elif release_tag is not None or expected_product_version is not None:
+        raise RollingReleaseError("release tag/product version are only valid for versioned promotion")
     expected = _expected_pairs(expected_target_profiles)
     root = Path(artifact_root)
     output = Path(output_directory)
@@ -200,8 +233,13 @@ def prepare_rolling_assets(
         version = package_manifest.get("version")
         if not isinstance(version, str) or not version:
             raise RollingReleaseError(f"{directory.name} package manifest has no product version")
+        if expected_product_version is not None and version != expected_product_version:
+            raise RollingReleaseError(
+                f"{directory.name} product version is {version!r}, expected {expected_product_version!r}"
+            )
         version_component = _safe_component(version, "product version")
-        stem = f"rolling-{product}-{version_component}-{target_id}-{profile}-{source_sha}"
+        asset_channel = "rolling" if channel == "latest" else "release"
+        stem = f"{asset_channel}-{product}-{version_component}-{target_id}-{profile}-{source_sha}"
         archive_name = stem + (".zip" if archive.name.endswith(".zip") else ".tar.gz")
         checksum_name = archive_name + ".sha256"
         manifest_name = stem + ".manifest.json"
@@ -265,11 +303,16 @@ def prepare_rolling_assets(
         formatted = ", ".join(f"{target}/{profile}" for target, profile in sorted(missing))
         raise RollingReleaseError(f"rolling build is missing required target/profile artifacts: {formatted}")
 
-    manifest_name = f"rolling-{product}-latest-manifest-{source_sha}.json"
+    if channel == "latest":
+        manifest_name = f"rolling-{product}-latest-manifest-{source_sha}.json"
+        prerelease = True
+    else:
+        manifest_name = f"release-{product}-{release_tag}-{source_sha}-manifest.json"
+        prerelease = True
     manifest = {
         "schema_version": 1,
-        "channel": "latest",
-        "prerelease": True,
+        "channel": channel,
+        "prerelease": prerelease,
         "product": product,
         "repository": repository,
         "source_commit": source_sha,
@@ -277,6 +320,11 @@ def prepare_rolling_assets(
             "id": int(source_run_id),
             "attempt": int(source_run_attempt),
         },
+        **(
+            {"release_tag": release_tag, "product_version": expected_product_version}
+            if channel == "versioned"
+            else {}
+        ),
         "target_profiles": [
             {"target": target, "profile": profile}
             for target, profile in sorted(expected)
@@ -313,6 +361,9 @@ def verify_rolling_assets(
     source_sha: str,
     repository: str,
     expected_target_profiles: str,
+    expected_channel: str = "latest",
+    expected_release_tag: str | None = None,
+    expected_product_version: str | None = None,
 ) -> dict[str, Any]:
     """Recheck the complete local publication bundle immediately before upload."""
     if not FULL_SHA.fullmatch(source_sha):
@@ -328,13 +379,26 @@ def verify_rolling_assets(
         raise RollingReleaseError("rolling release output directory is missing or unsafe")
     manifest_path = root / manifest_name
     manifest = _json_object(manifest_path, "rolling release manifest")
+    if expected_channel not in {"latest", "versioned"}:
+        raise RollingReleaseError("expected channel must be latest or versioned")
+    if expected_channel == "versioned":
+        expected_release_tag, expected_product_version = _versioned_release_identity(
+            expected_release_tag, expected_product_version
+        )
+    elif expected_release_tag is not None or expected_product_version is not None:
+        raise RollingReleaseError("release tag/product version are only valid for versioned verification")
     if (
-        manifest.get("channel") != "latest"
+        manifest.get("channel") != expected_channel
         or manifest.get("prerelease") is not True
         or manifest.get("source_commit") != source_sha
         or manifest.get("repository") != repository
     ):
-        raise RollingReleaseError("rolling release manifest identity does not match this promotion")
+        raise RollingReleaseError("release manifest identity does not match this promotion")
+    if expected_channel == "versioned" and (
+        manifest.get("release_tag") != expected_release_tag
+        or manifest.get("product_version") != expected_product_version
+    ):
+        raise RollingReleaseError("versioned release manifest tag/version identity does not match this promotion")
 
     expected = _expected_pairs(expected_target_profiles)
     target_profiles = manifest.get("target_profiles")
@@ -453,6 +517,10 @@ def verify_rolling_assets(
             or package_manifest.get("profile") != profile
             or _target_id(package_manifest.get("target")) != target
             or package_manifest.get("version") != package.get("product_version")
+            or (
+                expected_product_version is not None
+                and package_manifest.get("version") != expected_product_version
+            )
         ):
             raise RollingReleaseError(
                 f"package manifest provenance/target/profile mismatch for {target}/{profile}"
@@ -508,9 +576,15 @@ def main(argv: list[str] | None = None) -> int:
         ("expected-target-profiles", True),
     ):
         prepare.add_argument(f"--{name}", required=required)
-    verify = commands.add_parser("verify", help="verify the prepared rolling publication bundle")
+    prepare.add_argument("--channel", choices=("latest", "versioned"), default="latest")
+    prepare.add_argument("--release-tag")
+    prepare.add_argument("--product-version")
+    verify = commands.add_parser("verify", help="verify the prepared publication bundle")
     for name in ("output-directory", "manifest-name", "source-sha", "repository", "expected-target-profiles"):
         verify.add_argument(f"--{name}", required=True)
+    verify.add_argument("--channel", choices=("latest", "versioned"), default="latest")
+    verify.add_argument("--release-tag")
+    verify.add_argument("--product-version")
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
@@ -523,6 +597,9 @@ def main(argv: list[str] | None = None) -> int:
                 source_run_attempt=args.source_run_attempt,
                 product_prefix=args.product_prefix,
                 expected_target_profiles=args.expected_target_profiles,
+                channel=args.channel,
+                release_tag=args.release_tag,
+                expected_product_version=args.product_version,
             )
         else:
             result = verify_rolling_assets(
@@ -531,6 +608,9 @@ def main(argv: list[str] | None = None) -> int:
                 source_sha=args.source_sha,
                 repository=args.repository,
                 expected_target_profiles=args.expected_target_profiles,
+                expected_channel=args.channel,
+                expected_release_tag=args.release_tag,
+                expected_product_version=args.product_version,
             )
     except (RollingReleaseError, OSError, ValueError) as error:
         print(f"rolling release preparation failed: {error}", file=sys.stderr)
