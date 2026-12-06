@@ -79,7 +79,7 @@ class VersionedProductReleaseWorkflowTests(unittest.TestCase):
 
     def test_optional_attestation_is_available(self) -> None:
         self.assertIn("attest-release:", self.workflow)
-        self.assertIn("actions/attest@", self.workflow)
+        self.assertIn("actions/attest@v4.2.2", self.workflow)
         self.assertIn("subject-path: product-assets/", self.workflow)
         self.assertIn("attestations: write", self.workflow)
 
