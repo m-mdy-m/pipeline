@@ -55,7 +55,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: versioned-product-${ inputs.repository }-${ inputs.product-version }
+  group: versioned-product-${{ inputs.repository }}-${{ inputs.product-version }}
   cancel-in-progress: false
 
 jobs:
@@ -74,7 +74,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: m-mdy-m/pipeline
-          ref: ${ inputs.pipeline-ref }
+          ref: ${{ inputs.pipeline-ref }}
           path: .pipeline
           fetch-depth: 1
           persist-credentials: false
@@ -87,12 +87,12 @@ jobs:
       - name: Verify the exact successful Product Acceptance run
         id: source
         env:
-          GH_TOKEN: ${ github.token }
-          REPOSITORY: ${ inputs.repository }
-          CALLER_REPOSITORY: ${ github.repository }}
-          SOURCE_RUN_ID: ${ inputs.source-run-id }
-          SOURCE_WORKFLOW_PATH: ${ inputs.source-workflow-path }
-          SOURCE_SHA: ${ inputs.source-sha }
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source-workflow-path }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -111,24 +111,24 @@ jobs:
       - name: Download artifacts from the exact successful source run
         uses: actions/download-artifact@v8
         with:
-          pattern: ${ inputs.artifact-pattern }
+          pattern: ${{ inputs.artifact-pattern }}
           path: product-inputs
           merge-multiple: false
-          repository: ${ inputs.repository }
-          run-id: ${ inputs.source-run-id }
-          github-token: ${ github.token }
+          repository: ${{ inputs.repository }}
+          run-id: ${{ inputs.source-run-id }}
+          github-token: ${{ github.token }}
 
       - name: Prepare and independently verify the complete product release set
         id: prepare
         env:
-          REPOSITORY: ${ inputs.repository }
-          SOURCE_WORKFLOW_PATH: ${ inputs.source-workflow-path }
-          SOURCE_SHA: ${ inputs.source-sha }
-          SOURCE_RUN_ID: ${ inputs.source-run-id }
-          SOURCE_RUN_ATTEMPT: ${ steps.source.outputs.run_attempt }
-          PRODUCT_PREFIX: ${ inputs.product-prefix }
-          PRODUCT_VERSION: ${ inputs.product-version }
-          EXPECTED_TARGET_PROFILES: ${ inputs.expected-target-profiles }
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source-workflow-path }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.run_attempt }}
+          PRODUCT_PREFIX: ${{ inputs.product-prefix }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          EXPECTED_TARGET_PROFILES: ${{ inputs.expected-target-profiles }}
           PYTHONPATH: .pipeline/src
         shell: bash
         run: |
@@ -143,16 +143,16 @@ jobs:
         if: inputs.attest-release
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: product-assets/${ steps.prepare.outputs.manifest_name }
+          subject-path: product-assets/${{ steps.prepare.outputs.manifest_name }}
 
       - name: Create or verify the immutable tag and draft release
         id: release
         env:
-          GH_TOKEN: ${ secrets.release-token || github.token }
-          REPOSITORY: ${ inputs.repository }
-          SOURCE_SHA: ${ inputs.source-sha }
-          PRODUCT_VERSION: ${ inputs.product-version }
-          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+          GH_TOKEN: ${{ secrets.release-token || github.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          SOURCE_SHA: ${{ inputs.source-sha }}
+          PRODUCT_VERSION: ${{ inputs.product-version }}
+          TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -204,10 +204,10 @@ jobs:
       - name: Upload missing immutable assets and verify remote bytes
         if: steps.release.outputs.already_published != 'true'
         env:
-          GH_TOKEN: ${ secrets.release-token || github.token }
-          REPOSITORY: ${ inputs.repository }
-          RELEASE_ID: ${ steps.release.outputs.release_id }
-          TAG_NAME: ${ steps.prepare.outputs.tag_name }
+          GH_TOKEN: ${{ secrets.release-token || github.token }}
+          REPOSITORY: ${{ inputs.repository }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+          TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -271,10 +271,10 @@ jobs:
       - name: Publish the verified draft Release
         if: steps.release.outputs.already_published != 'true'
         env:
-          REPOSITORY: ${ inputs.repository }
-          RELEASE_ID: ${ steps.release.outputs.release_id }
-          TAG_NAME: ${ steps.prepare.outputs.tag_name }
-          PRERELEASE: ${ steps.prepare.outputs.prerelease }
+          REPOSITORY: ${{ inputs.repository }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+          TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
+          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
@@ -285,10 +285,10 @@ jobs:
       - name: Verify an already-published release is an exact immutable retry
         if: steps.release.outputs.already_published == 'true'
         env:
-          REPOSITORY: ${ inputs.repository }
-          RELEASE_ID: ${ steps.release.outputs.release_id }
-          TAG_NAME: ${ steps.prepare.outputs.tag_name }
-          PRERELEASE: ${ steps.prepare.outputs.prerelease }
+          REPOSITORY: ${{ inputs.repository }}
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+          TAG_NAME: ${{ steps.prepare.outputs.tag_name }}
+          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
@@ -314,7 +314,7 @@ jobs:
       - name: Retain the exact versioned product inventory for audit
         uses: actions/upload-artifact@v7
         with:
-          name: product-release-inventory-${ steps.prepare.outputs.tag_name }-${ inputs.source-sha }
+          name: product-release-inventory-${{ steps.prepare.outputs.tag_name }}-${{ inputs.source-sha }}
           path: product-assets/
           if-no-files-found: error
           retention-days: 90
