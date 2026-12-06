@@ -613,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
                 expected_product_version=args.product_version,
             )
     except (RollingReleaseError, OSError, ValueError) as error:
-        print(f"rolling release preparation failed: {error}", file=sys.stderr)
+        print(f"product release preparation failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
