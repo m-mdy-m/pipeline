@@ -31,6 +31,7 @@ NEW_WORKFLOWS = (
     "oci-publish.yml",
     "oci-smoke-publish.yml",
     "rolling-release.yml",
+    "versioned-product-release.yml",
 )
 NEW_ACTIONS = (
     "python-quality",
