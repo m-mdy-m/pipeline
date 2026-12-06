@@ -8,7 +8,6 @@ import re
 import shutil
 import stat
 import tarfile
-import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -564,6 +563,9 @@ def verify_product_release_assets(
     if Path(manifest_name).name != manifest_name:
         raise ProductReleaseError("product release manifest name is unsafe")
     manifest = _json_object(root / manifest_name, "product release manifest")
+    product_prefix = _safe_component(manifest.get("product_prefix"), "product prefix")
+    if manifest_name != f"{product_prefix}-{product_version}-release-manifest.json":
+        raise ProductReleaseError("product release manifest filename does not match product/version")
     expected = _expected_pairs(expected_target_profiles)
     if (
         manifest.get("product") != "com.cdin.editor"
@@ -580,6 +582,22 @@ def verify_product_release_assets(
         or source_workflow.get("branch") != "main"
     ):
         raise ProductReleaseError("product release manifest source workflow is not an accepted main dispatch")
+    workflow_path = source_workflow.get("path")
+    if (
+        not isinstance(workflow_path, str)
+        or not workflow_path.startswith(".github/workflows/")
+        or not workflow_path.endswith((".yml", ".yaml"))
+        or PurePosixPath(workflow_path).as_posix() != workflow_path
+        or any(part in {"", ".", ".."} for part in PurePosixPath(workflow_path).parts)
+    ):
+        raise ProductReleaseError("product release manifest source workflow path is unsafe")
+    run_id = source_workflow.get("run_id")
+    run_attempt = source_workflow.get("run_attempt")
+    if (
+        not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0
+        or not isinstance(run_attempt, int) or isinstance(run_attempt, bool) or run_attempt <= 0
+    ):
+        raise ProductReleaseError("product release manifest workflow run identity is invalid")
     pairs_raw = manifest.get("target_profiles")
     if not isinstance(pairs_raw, list) or any(not isinstance(item, dict) for item in pairs_raw):
         raise ProductReleaseError("product release target/profile inventory is malformed")
@@ -677,6 +695,19 @@ def verify_product_release_assets(
             or archive_path.stat().st_size != archive["size_bytes"]
         ):
             raise ProductReleaseError(f"package archive identity mismatch for {pair[0]}/{pair[1]}")
+        embedded_package = _verify_package(
+            archive=archive_path,
+            checksum=checksum_path,
+            package_manifest_path=manifest_path,
+            repository=repository,
+            source_sha=source_sha,
+            source_run_id=run_id,
+            source_run_attempt=run_attempt,
+            product_version=product_version,
+            pair=pair,
+        )
+        if embedded_package != package:
+            raise ProductReleaseError(f"independent package verification differs from release inventory for {pair[0]}/{pair[1]}")
 
     checksum_path = root / "SHA256SUMS"
     if checksum_path.is_symlink() or not checksum_path.is_file():
