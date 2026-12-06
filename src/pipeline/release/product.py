@@ -96,8 +96,10 @@ def _expected_pairs(value: str) -> set[tuple[str, str]]:
             raise ProductReleaseError("expected target/profile entries must be objects")
         target = item.get("target")
         profile = item.get("profile")
-        if not isinstance(target, str) or not re.fullmatch(
-            r"(linux|macos|windows)-(x86_64|arm64)", target
+        if (
+            not isinstance(target, str)
+            or not re.fullmatch(r"(linux|macos|windows)-(x86_64|arm64)", target)
+            or target == "windows-arm64"
         ):
             raise ProductReleaseError(f"invalid expected native target: {target!r}")
         if profile not in PRODUCT_PROFILES:
@@ -122,6 +124,10 @@ def _target_id(target: Any) -> str:
         raise ProductReleaseError(f"unsupported target operating system: {os_name!r}")
     if architecture not in {"x86_64", "arm64"}:
         raise ProductReleaseError(f"unsupported target architecture: {architecture!r}")
+    if normalized_os == "linux" and not re.fullmatch(r"gnu-glibc-[0-9]+\\.[0-9]+", abi):
+        raise ProductReleaseError(f"unsupported Linux target ABI: {abi!r}")
+    if normalized_os == "macos" and not re.fullmatch(r"macos-[0-9]+", abi):
+        raise ProductReleaseError(f"unsupported macOS target ABI: {abi!r}")
     if normalized_os == "windows" and (
         architecture != "x86_64" or abi != "windows-ucrt64"
     ):
@@ -154,11 +160,12 @@ def _safe_member_name(name: str, label: str) -> tuple[str, str]:
     if not isinstance(name, str) or not name or "\\" in name or name.startswith("/"):
         raise ProductReleaseError(f"unsafe archive member in {label}: {name!r}")
     normalized = name[:-1] if name.endswith("/") else name
-    parts = PurePosixPath(normalized).parts
+    parts = normalized.split("/")
     if (
         not normalized
         or not parts
         or any(part in {"", ".", ".."} for part in parts)
+        or PurePosixPath(normalized).as_posix() != normalized
         or re.match(r"^[A-Za-z]:", parts[0])
     ):
         raise ProductReleaseError(f"unsafe archive member in {label}: {name!r}")
